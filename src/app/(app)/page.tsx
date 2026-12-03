@@ -79,9 +79,15 @@ export default async function DashboardPage() {
         </div>
       </header>
 
-      {ctx.settings.last_sync_error && (
-        <p className="text-sm rounded-xl bg-warning/10 text-warning px-3 py-2">Synchro Google : {ctx.settings.last_sync_error}</p>
-      )}
+      {ctx.settings.last_sync_error &&
+        (/RECONNECT|invalid_grant|reconnecte/i.test(ctx.settings.last_sync_error) ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl bg-warning/10 text-warning px-3 py-2 text-sm">
+            <span className="flex-1 min-w-48">Connexion Google expirée : la synchro (agenda, Tasks) est en pause.</span>
+            <Link href="/login?next=/" className="btn btn-primary h-8">Reconnecter Google</Link>
+          </div>
+        ) : (
+          <p className="text-sm rounded-xl bg-warning/10 text-warning px-3 py-2">Synchro Google : {ctx.settings.last_sync_error}</p>
+        ))}
 
       {/* Direction A : aujourd'hui d'abord */}
       <div className="grid lg:grid-cols-3 gap-3 items-start">

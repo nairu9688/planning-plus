@@ -32,6 +32,8 @@ export async function GET(request: NextRequest) {
     refreshToken: provider_refresh_token,
   });
   await ensureBootstrap(supabase, user.id);
+  // Nouveau jeton Google : l'erreur « connexion expirée » ne doit plus s'afficher.
+  if (provider_refresh_token) await supabase.from("settings").update({ last_sync_error: null }).eq("user_id", user.id);
 
   // Première synchro en arrière-plan, sans bloquer la redirection.
   after(async () => {

@@ -52,7 +52,11 @@ export async function getGoogleAccessToken(userId: string): Promise<string> {
     }),
   });
   const json = await res.json();
-  if (!res.ok) throw new GoogleAuthError(`Refresh Google refusé : ${json.error ?? res.status}`);
+  if (!res.ok) {
+    // invalid_grant : autorisation retirée ou expirée (7 jours tant que l'app OAuth est « En test »).
+    if (json.error === "invalid_grant") throw new GoogleAuthError("RECONNECT : connexion Google expirée, reconnecte ton compte Google");
+    throw new GoogleAuthError(`Refresh Google refusé : ${json.error ?? res.status}`);
+  }
 
   await admin
     .from("google_accounts")
