@@ -145,6 +145,7 @@ export async function getWidgetData(db: SupabaseClient, ctx: UserContext, opts: 
     id: h.id,
     title: h.title,
     subject: subjectName(h.subject_id),
+    subjectKey: h.subject_id ? (ctx.subjectById.get(h.subject_id)?.key ?? null) : null,
     color: color(h.subject_id),
     due: h.due_at,
     dueLabel: dueLabel(h.due_at, today),

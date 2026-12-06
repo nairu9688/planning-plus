@@ -66,18 +66,42 @@ async function createFreeSession(db: SupabaseClient, ctx: UserContext, start: Da
   return data.id as string;
 }
 
-async function addFreeItem(db: SupabaseClient, ctx: UserContext, sessionId: string, sessionStart: Date, subjectId: string | null, description: string | null, minutes: number) {
-  const exams = await loadUpcomingExams(db, ctx, sessionStart);
+/** Objectif d'un Focus libre : prochain DS, prochaine khôlle, un devoir précis, rien, ou auto (le plus proche). */
+export type FocusObjective = { kind: "auto" | "next_ds" | "next_kholle" | "none" } | { kind: "homework"; homeworkId: string };
+
+/** Cible (DS / khôlle) d'un élément selon l'objectif choisi. */
+async function targetFor(db: SupabaseClient, ctx: UserContext, subjectId: string | null, objective: FocusObjective, at: Date) {
+  const exams = await loadUpcomingExams(db, ctx, at);
   const key = subjectId ? ((ctx.subjectById.get(subjectId)?.key as SubjectKey) ?? null) : null;
-  const t = resolveTarget(key, "auto", sessionStart, exams);
+  return resolveTarget(key, objective.kind === "homework" ? "auto" : objective.kind, at, exams);
+}
+
+async function addFreeItem(
+  db: SupabaseClient,
+  ctx: UserContext,
+  sessionId: string,
+  sessionStart: Date,
+  subjectId: string | null,
+  description: string | null,
+  minutes: number,
+  objective: FocusObjective = { kind: "auto" },
+) {
+  const t = await targetFor(db, ctx, subjectId, objective, sessionStart);
+  let homeworkTitle: string | null = null;
+  if (objective.kind === "homework") {
+    const { data: h } = await db.from("homework").select("title, subject_id").eq("id", objective.homeworkId).eq("user_id", ctx.userId).single();
+    homeworkTitle = h?.title ?? null;
+    subjectId = subjectId ?? h?.subject_id ?? null;
+  }
   const { data, error } = await db
     .from("session_items")
     .insert({
       user_id: ctx.userId,
       session_id: sessionId,
-      item_type: "revision",
+      item_type: objective.kind === "homework" ? "homework" : "revision",
+      homework_id: objective.kind === "homework" ? objective.homeworkId : null,
       subject_id: subjectId,
-      description: description || null,
+      description: description || homeworkTitle || null,
       planned_minutes: 0,
       actual_minutes: minutes,
       done: minutes > 0,
@@ -140,24 +164,33 @@ export async function getFocusStatus(db: SupabaseClient, ctx: UserContext): Prom
 export async function startFreeFocus(
   db: SupabaseClient,
   ctx: UserContext,
-  input: { subjectId: string | null; description?: string | null; sessionId?: string | null },
+  input: { subjectId: string | null; description?: string | null; sessionId?: string | null; objective?: FocusObjective },
   now = new Date(),
 ) {
+  const objective = input.objective ?? { kind: "auto" };
   await stopAnyFocus(db, ctx, now);
   let sessionId = input.sessionId || (await hostSession(db, ctx, now));
   if (!sessionId) sessionId = await createFreeSession(db, ctx, now, new Date(now.getTime() + 60 * 60_000));
   else await stretchFreeSession(db, sessionId, now, new Date(now.getTime() + 5 * 60_000));
-  // Même matière (et même description) déjà dans la session : le chrono s'y ajoute, pas de doublon.
+  // Même matière, même objectif (et même description) déjà dans la session : le chrono s'y ajoute, pas de doublon.
   const { data: same } = await db
     .from("session_items")
-    .select("id, description")
+    .select("id, description, homework_id, target")
     .eq("session_id", sessionId)
     .eq("removed_in_review", false)
     .match(input.subjectId ? { subject_id: input.subjectId } : {})
     .limit(20);
   const desc = (input.description ?? "").trim().toLowerCase();
-  const reuse = input.subjectId ? (same ?? []).find((x) => (x.description ?? "").trim().toLowerCase() === desc || (!desc && true)) : undefined;
-  const itemId = reuse?.id ?? (await addFreeItem(db, ctx, sessionId, now, input.subjectId, input.description ?? null, 0));
+  const wanted = objective.kind === "homework" || objective.kind === "auto" ? null : (await targetFor(db, ctx, input.subjectId, objective, now)).target;
+  const reuse = input.subjectId
+    ? (same ?? []).find((x) => {
+        if (objective.kind === "homework") return x.homework_id === objective.homeworkId;
+        if (x.homework_id) return false;
+        if (wanted && x.target !== wanted) return false;
+        return !desc || (x.description ?? "").trim().toLowerCase() === desc;
+      })
+    : undefined;
+  const itemId = reuse?.id ?? (await addFreeItem(db, ctx, sessionId, now, input.subjectId, input.description ?? null, 0, objective));
   const { error } = await db.from("focus_logs").insert({ user_id: ctx.userId, session_item_id: itemId, started_at: now.toISOString() });
   if (error) throw new Error(error.message);
   return getFocusStatus(db, ctx);
@@ -212,18 +245,24 @@ export async function stopAnyFocus(db: SupabaseClient, ctx: UserContext, now = n
  * Ajout rapide sans chrono : « j'ai fait 20 min de droit sur Anki ». S'ajoute à la session du soir
  * (en cours ou proche, même bilan fait), sinon à une session « libre » bilan faite. Compte tout de suite.
  */
-export async function logWork(db: SupabaseClient, ctx: UserContext, input: { subjectId: string | null; description?: string | null; minutes: number }, now = new Date()) {
+export async function logWork(
+  db: SupabaseClient,
+  ctx: UserContext,
+  input: { subjectId: string | null; description?: string | null; minutes: number; objective?: FocusObjective },
+  now = new Date(),
+) {
+  const objective = input.objective ?? { kind: "auto" };
   const minutes = Math.round(input.minutes);
   if (!(minutes > 0 && minutes <= 600)) throw new Error("Durée entre 1 et 600 minutes");
   const start = new Date(now.getTime() - minutes * 60_000);
   const host = await hostSession(db, ctx, now);
   if (host) {
-    await addFreeItem(db, ctx, host, now, input.subjectId, input.description ?? null, minutes);
+    await addFreeItem(db, ctx, host, now, input.subjectId, input.description ?? null, minutes, objective);
     await stretchFreeSession(db, host, start, now);
     return { sessionId: host, minutes, inSession: true };
   }
   const sessionId = await createFreeSession(db, ctx, start, now);
-  await addFreeItem(db, ctx, sessionId, start, input.subjectId, input.description ?? null, minutes);
+  await addFreeItem(db, ctx, sessionId, start, input.subjectId, input.description ?? null, minutes, objective);
   await closeFreeSession(db, ctx, sessionId, start, now);
   return { sessionId, minutes, inSession: false };
 }
@@ -351,4 +390,15 @@ export async function setWorkRange(db: SupabaseClient, ctx: UserContext, itemId:
   const { data: t } = await db.from("study_sessions").select("notes").eq("id", target).single();
   if (t?.notes === FREE_FOCUS_NOTE) await refitFreeSession(db, ctx, target);
   return { sessionId: target, moved: target !== current.id, minutes };
+}
+
+/** Objectif depuis l'API / MCP / widgets : « ds », « kholle », « aucun », « devoir:<id> », sinon auto. */
+export function parseObjective(v: unknown): FocusObjective {
+  const x = typeof v === "string" ? v.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().trim() : "";
+  if (x === "ds" || x === "next_ds") return { kind: "next_ds" };
+  if (x === "kholle" || x === "next_kholle") return { kind: "next_kholle" };
+  if (x === "aucun" || x === "none" || x === "sans") return { kind: "none" };
+  const m = /^(?:devoir|homework):([0-9a-f-]{36})$/.exec(x);
+  if (m) return { kind: "homework", homeworkId: m[1] };
+  return { kind: "auto" };
 }

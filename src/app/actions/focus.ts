@@ -3,7 +3,9 @@
 import { after } from "next/server";
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/data/auth";
-import { correctLastFocus, getFocusStatus, hostSession, logWork, setWorkRange, startFreeFocus, stopAnyFocus } from "@/lib/focus";
+import { correctLastFocus, getFocusStatus, hostSession, logWork, setWorkRange, startFreeFocus, stopAnyFocus, type FocusObjective } from "@/lib/focus";
+import { loadDs, loadKholles } from "@/lib/data/exams";
+import { formatDayShort } from "@/lib/format";
 import { addDays, parisDateTime, timeKey } from "@/lib/domain/time";
 import { pushSessionsNow } from "@/lib/sync/push-one";
 
@@ -13,9 +15,9 @@ function refresh(userId: string) {
 }
 
 /** Focus libre : démarre un chrono sur n'importe quelle matière. */
-export async function startFreeFocusAction(subjectId: string | null, description?: string | null, sessionId?: string | null) {
+export async function startFreeFocusAction(subjectId: string | null, description?: string | null, sessionId?: string | null, objective?: FocusObjective) {
   const { supabase, ctx, user } = await requireUser();
-  const r = await startFreeFocus(supabase, ctx, { subjectId, description, sessionId });
+  const r = await startFreeFocus(supabase, ctx, { subjectId, description, sessionId, objective });
   refresh(user.id);
   return r;
 }
@@ -28,9 +30,9 @@ export async function stopFocusAction() {
 }
 
 /** Ajout rapide : minutes déjà faites, sans chrono. */
-export async function logWorkAction(subjectId: string | null, minutes: number, description?: string | null) {
+export async function logWorkAction(subjectId: string | null, minutes: number, description?: string | null, objective?: FocusObjective) {
   const { supabase, ctx, user } = await requireUser();
-  const r = await logWork(supabase, ctx, { subjectId, minutes, description });
+  const r = await logWork(supabase, ctx, { subjectId, minutes, description, objective });
   refresh(user.id);
   return r;
 }
@@ -80,4 +82,22 @@ export async function setWorkRangeAction(itemId: string, date: string, start: st
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : "Erreur" };
   }
+}
+
+/** Choix d'objectif du Focus libre pour une matière : prochain DS, prochaine khôlle, devoirs à faire. */
+export async function focusObjectivesAction(subjectId: string) {
+  const { supabase, ctx } = await requireUser();
+  const now = new Date();
+  const [ds, kh, { data: hw }] = await Promise.all([
+    loadDs(supabase, ctx.userId, { from: now }),
+    loadKholles(supabase, ctx.userId, { from: now }),
+    supabase.from("homework").select("id, title, due_at").eq("user_id", ctx.userId).eq("subject_id", subjectId).neq("status", "fait").order("due_at", { nullsFirst: false }).limit(8),
+  ]);
+  const d = ds.find((x) => x.subject_id === subjectId);
+  const k = kh.find((x) => x.subject_id === subjectId);
+  return {
+    ds: d ? `${d.event.title.replace(/^DS - /, "")} · ${formatDayShort(d.event.start_at)}` : null,
+    kholle: k ? `${k.event.title} · ${formatDayShort(k.event.start_at)}` : null,
+    homework: (hw ?? []).map((h) => ({ id: h.id as string, title: h.title as string, due: h.due_at ? formatDayShort(h.due_at) : null })),
+  };
 }

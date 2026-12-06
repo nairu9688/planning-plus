@@ -1429,6 +1429,20 @@ async function runAction(q) {
         const k = await m.presentSheet();
         if (k === -1) return;
         const subject = k < st.subjects.length ? st.subjects[k].key : null;
+        // Pour quoi : prochain DS, prochaine khôlle, un devoir de la matière, ou rien.
+        let objective = null;
+        if (subject) {
+          const data = await api("/api/v1/widget?days=3").catch(() => null);
+          const hws = ((data && data.homework) || []).filter((h) => h.subjectKey === subject).slice(0, 6);
+          const o = new Alert();
+          o.title = "Pour quoi ?";
+          const choices = [["Prochain DS", "ds"], ["Prochaine khôlle", "kholle"], ...hws.map((h) => [`Devoir : ${h.title}${h.dueLabel ? ` (${h.dueLabel})` : ""}`, `devoir:${h.id}`]), ["Sans objectif", "aucun"], ["Auto (le plus proche)", null]];
+          for (const [label] of choices) o.addAction(label);
+          o.addCancelAction("Annuler");
+          const oi = await o.presentSheet();
+          if (oi === -1) return;
+          objective = choices[oi][1];
+        }
         const how = new Alert();
         how.title = k < st.subjects.length ? st.subjectNames[k] : "Focus libre";
         how.addTextField("Quoi (Anki, fiche…) — facultatif");
@@ -1445,10 +1459,10 @@ async function runAction(q) {
             await notify("Planning+", "Indique un nombre de minutes.");
             return;
           }
-          const r = await api("/api/v1/focus/log", "POST", { subject, minutes, description });
+          const r = await api("/api/v1/focus/log", "POST", { subject, minutes, description, objective });
           await notify("Travail ajouté ✓", r.text);
         } else {
-          const r = await api("/api/v1/focus/start", "POST", { subject, description });
+          const r = await api("/api/v1/focus/start", "POST", { subject, description, objective });
           await notify("Chrono lancé ⏱", r.text);
         }
         break;

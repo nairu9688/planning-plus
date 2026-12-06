@@ -5,10 +5,10 @@ import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Play, Plus, Square, Timer } from "lucide-react";
-import { correctFocusAction, focusHostAction, logWorkAction, startFreeFocusAction, stopFocusAction } from "@/app/actions/focus";
+import { correctFocusAction, focusHostAction, focusObjectivesAction, logWorkAction, startFreeFocusAction, stopFocusAction } from "@/app/actions/focus";
 import { cn, formatMinutes } from "@/lib/format";
 import type { Subject } from "@/lib/types";
-import type { FocusStatus } from "@/lib/focus";
+import type { FocusObjective, FocusStatus } from "@/lib/focus";
 
 const QUICK_MINUTES = [10, 20, 30, 45, 60];
 
@@ -27,6 +27,22 @@ export function FreeFocusForm({ subjects, onDone, initialSubjectId = null }: { s
   useEffect(() => {
     focusHostAction().then(setHost, () => setHost(null));
   }, []);
+
+  // Objectif : pour quel DS / khôlle / devoir je travaille (cible de l'élément, sans passer par la session).
+  type Opts = Awaited<ReturnType<typeof focusObjectivesAction>>;
+  const [opts, setOpts] = useState<Opts | null>(null);
+  const [objective, setObjective] = useState<FocusObjective>({ kind: "auto" });
+  useEffect(() => {
+    setObjective({ kind: "auto" });
+    setOpts(null);
+    if (!subjectId) return;
+    let alive = true;
+    focusObjectivesAction(subjectId).then((o) => alive && setOpts(o), () => {});
+    return () => {
+      alive = false;
+    };
+  }, [subjectId]);
+  const isObj = (k: FocusObjective["kind"], hw?: string) => objective.kind === k && (k !== "homework" || (objective.kind === "homework" && objective.homeworkId === hw));
 
   const run = (fn: () => Promise<unknown>) =>
     start(async () => {
@@ -62,12 +78,45 @@ export function FreeFocusForm({ subjects, onDone, initialSubjectId = null }: { s
           ))}
         </div>
       </div>
+      {subjectId && (
+        <div>
+          <span className="label">Pour</span>
+          {opts ? (
+            <div className="flex flex-wrap gap-1.5">
+              {opts.ds && (
+                <ObjChip active={isObj("next_ds")} onClick={() => setObjective({ kind: "next_ds" })}>
+                  DS · {opts.ds}
+                </ObjChip>
+              )}
+              {opts.kholle && (
+                <ObjChip active={isObj("next_kholle")} onClick={() => setObjective({ kind: "next_kholle" })}>
+                  Khôlle · {opts.kholle}
+                </ObjChip>
+              )}
+              {opts.homework.map((h) => (
+                <ObjChip key={h.id} active={isObj("homework", h.id)} onClick={() => setObjective({ kind: "homework", homeworkId: h.id })}>
+                  Devoir · {h.title}
+                  {h.due ? ` (${h.due})` : ""}
+                </ObjChip>
+              ))}
+              <ObjChip active={isObj("none")} onClick={() => setObjective({ kind: "none" })}>
+                Sans objectif
+              </ObjChip>
+              <ObjChip active={isObj("auto")} onClick={() => setObjective({ kind: "auto" })}>
+                Auto (le plus proche)
+              </ObjChip>
+            </div>
+          ) : (
+            <p className="text-xs text-muted">…</p>
+          )}
+        </div>
+      )}
       <div>
         <label className="label" htmlFor="ff-desc">Quoi (facultatif)</label>
         <input id="ff-desc" className="input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Anki, fiche chapitre 3, exos…" />
       </div>
 
-      <button className="btn btn-primary w-full h-11" disabled={pending || !subjectId} aria-busy={pending} onClick={() => run(() => startFreeFocusAction(subjectId, description || null))}>
+      <button className="btn btn-primary w-full h-11" disabled={pending || !subjectId} aria-busy={pending} onClick={() => run(() => startFreeFocusAction(subjectId, description || null, null, objective))}>
         <Play className="size-4" /> {subjectId ? "Démarrer le chrono" : "Choisis une matière"}
       </button>
 
@@ -81,13 +130,26 @@ export function FreeFocusForm({ subjects, onDone, initialSubjectId = null }: { s
           ))}
           <input type="number" min={1} max={600} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} className="input h-8 w-20" aria-label="Minutes" />
         </div>
-        <button className="btn btn-outline w-full" disabled={pending || !(minutes > 0 && minutes <= 600) || !subjectId} onClick={() => run(() => logWorkAction(subjectId, minutes, description || null))}>
+        <button className="btn btn-outline w-full" disabled={pending || !(minutes > 0 && minutes <= 600) || !subjectId} onClick={() => run(() => logWorkAction(subjectId, minutes, description || null, objective))}>
           <Plus className="size-4" /> Ajouter {formatMinutes(minutes)}
         </button>
         <p className="text-[11px] text-muted">Compte tout de suite dans tes stats et tes objectifs.</p>
       </div>
       {error && <p className="text-sm text-danger">{error}</p>}
     </div>
+  );
+}
+
+function ObjChip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={cn("chip h-8 px-3 max-w-full border truncate", active ? "border-primary bg-primary-tint text-primary" : "border-transparent")}
+    >
+      <span className="truncate">{children}</span>
+    </button>
   );
 }
 

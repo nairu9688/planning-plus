@@ -15,7 +15,7 @@ import {
   updateHomeworkFor,
 } from "@/lib/services";
 import { addDays, dateKey } from "@/lib/domain/time";
-import { findSubjectId, logWork, startFreeFocus, stopAnyFocus } from "@/lib/focus";
+import { findSubjectId, logWork, parseObjective, startFreeFocus, stopAnyFocus } from "@/lib/focus";
 import { getBrief } from "@/lib/data/brief";
 
 export const dynamic = "force-dynamic";
@@ -191,9 +191,17 @@ const TOOLS: Tool[] = [
   {
     name: "start_focus",
     description: "Démarre un chrono (Focus libre) sur une matière, éventuellement avec une description (« Anki », « fiche ch. 3 »). S'ajoute à la session en cours, sinon crée une session libre.",
-    inputSchema: { type: "object", properties: { subject: { type: "string" }, description: { type: "string" } } },
+    inputSchema: {
+      type: "object",
+      properties: {
+        subject: { type: "string" },
+        description: { type: "string" },
+        objective: { type: "string", description: "« ds » (prochain DS), « kholle », « aucun », « devoir:<id> » ; sinon le plus proche" },
+      },
+    },
     write: true,
-    run: (a, { db, ctx }) => startFreeFocus(db, ctx, { subjectId: findSubjectId(ctx, a.subject as string), description: (a.description as string) ?? null }),
+    run: (a, { db, ctx }) =>
+      startFreeFocus(db, ctx, { subjectId: findSubjectId(ctx, a.subject as string), description: (a.description as string) ?? null, objective: parseObjective(a.objective) }),
   },
   {
     name: "stop_focus",
@@ -205,9 +213,19 @@ const TOOLS: Tool[] = [
   {
     name: "log_work",
     description: "Ajoute du travail déjà fait sans chrono (ex. 20 min de droit sur Anki). Compte tout de suite dans les stats et les objectifs.",
-    inputSchema: { type: "object", properties: { subject: { type: "string" }, minutes: { type: "number" }, description: { type: "string" } }, required: ["minutes"] },
+    inputSchema: {
+      type: "object",
+      properties: {
+        subject: { type: "string" },
+        minutes: { type: "number" },
+        description: { type: "string" },
+        objective: { type: "string", description: "« ds », « kholle », « aucun », « devoir:<id> » ; sinon le plus proche" },
+      },
+      required: ["minutes"],
+    },
     write: true,
-    run: (a, { db, ctx }) => logWork(db, ctx, { subjectId: findSubjectId(ctx, a.subject as string), minutes: Number(a.minutes), description: (a.description as string) ?? null }),
+    run: (a, { db, ctx }) =>
+      logWork(db, ctx, { subjectId: findSubjectId(ctx, a.subject as string), minutes: Number(a.minutes), description: (a.description as string) ?? null, objective: parseObjective(a.objective) }),
   },
   {
     name: "day_brief",
