@@ -3,7 +3,7 @@
 import { after } from "next/server";
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/data/auth";
-import { correctLastFocus, getFocusStatus, hostSession, logWork, setWorkRange, startFreeFocus, stopAnyFocus, type FocusObjective } from "@/lib/focus";
+import { correctLastFocus, getFocusStatus, hostSession, logWork, setWorkBlocks, startFreeFocus, stopAnyFocus, type FocusObjective } from "@/lib/focus";
 import { loadDs, loadKholles } from "@/lib/data/exams";
 import { formatDayShort } from "@/lib/format";
 import { addDays, parisDateTime, timeKey } from "@/lib/domain/time";
@@ -64,17 +64,17 @@ export async function focusHostAction(): Promise<{ id: string; label: string } |
 }
 
 /**
- * Horaires réels d'un élément (« de 18h23 à 19h03 ») : il est rangé dans l'étude s'il y tombe
- * majoritairement, sinon dans une session « Focus libre ». Erreurs renvoyées (pas levées :
- * elles seraient masquées en production).
+ * Horaires réels d'un élément, en un ou plusieurs créneaux (« 10h26–12h10 » et « 17h21–18h48 ») :
+ * il est rangé dans l'étude s'il y tombe majoritairement, sinon dans une session « Focus libre ».
+ * Erreurs renvoyées (pas levées : elles seraient masquées en production).
  */
-export async function setWorkRangeAction(itemId: string, date: string, start: string, end: string) {
+export async function setWorkBlocksAction(itemId: string, date: string, blocks: { start: string; end: string }[]) {
   const { supabase, ctx, user } = await requireUser();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return { ok: false as const, error: "Horaires invalides" };
-  const a = parisDateTime(date, start);
-  const b = parisDateTime(end <= start ? addDays(date, 1) : date, end);
+  const hm = /^\d{2}:\d{2}$/;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !blocks.length || blocks.some((b) => !hm.test(b.start) || !hm.test(b.end))) return { ok: false as const, error: "Horaires invalides" };
+  const parsed = blocks.map((b) => ({ start: parisDateTime(date, b.start), end: parisDateTime(b.end <= b.start ? addDays(date, 1) : date, b.end) }));
   try {
-    const r = await setWorkRange(supabase, ctx, itemId, a, b);
+    const r = await setWorkBlocks(supabase, ctx, itemId, parsed);
     refresh(user.id);
     const { data } = await supabase.from("study_sessions").select("kind, notes, start_at, end_at").eq("id", r.sessionId).single();
     const where = data ? `${data.notes === "Focus libre" ? "session libre" : (KIND[data.kind] ?? "session").toLowerCase()} ${timeKey(data.start_at).replace(":", "h")}–${timeKey(data.end_at).replace(":", "h")}` : "session";

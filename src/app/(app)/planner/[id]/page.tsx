@@ -60,13 +60,10 @@ export default async function SessionPage({ params }: { params: Promise<{ id: st
   const { data: logs } = itemIds.length
     ? await supabase.from("focus_logs").select("session_item_id, started_at, ended_at").in("session_item_id", itemIds).not("ended_at", "is", null)
     : { data: [] };
-  const ranges: Record<string, { start: string; end: string }> = {};
-  for (const l of logs ?? []) {
-    const r = ranges[l.session_item_id];
-    ranges[l.session_item_id] = {
-      start: !r || l.started_at < r.start ? l.started_at : r.start,
-      end: !r || l.ended_at! > r.end ? l.ended_at! : r.end,
-    };
+  // Un créneau par chrono (pas l'intervalle qui les englobe : 2 blocs de maths restent 2 blocs).
+  const ranges: Record<string, { start: string; end: string }[]> = {};
+  for (const l of [...(logs ?? [])].sort((a, b) => a.started_at.localeCompare(b.started_at))) {
+    (ranges[l.session_item_id] ??= []).push({ start: l.started_at, end: l.ended_at! });
   }
 
   const slot = (new Date(session.end_at).getTime() - start.getTime()) / 60_000;

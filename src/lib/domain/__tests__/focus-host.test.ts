@@ -76,3 +76,16 @@ describe("hostForRange — un créneau de travail corrigé va dans la bonne sess
     expect(hostForRange([{ ...etude27, status: "ignoree" }], at("20:10"), at("20:50"))).toBeNull();
   });
 });
+
+import { hostForRanges } from "../focus-host";
+
+describe("hostForRanges — plusieurs créneaux pour un même élément", () => {
+  const at = (hhmm: string) => new Date(`2026-11-27T${hhmm}:00+01:00`);
+  const etude = { id: "etude", kind: "etude", status: "prevue", start: "2026-11-27T19:00:00Z", end: "2026-11-27T20:50:00Z", free: false };
+  it("compte la somme des créneaux, pas l'intervalle qui les englobe", () => {
+    // 2 × 40 min hors étude + 30 min dedans : majorité dehors.
+    expect(hostForRanges([etude], [{ start: at("10:00"), end: at("10:40") }, { start: at("15:00"), end: at("15:40") }, { start: at("20:00"), end: at("20:30") }])).toBeNull();
+    // 20 min dehors + 60 min dedans : l'étude.
+    expect(hostForRanges([etude], [{ start: at("18:00"), end: at("18:20") }, { start: at("20:00"), end: at("21:00") }])).toBe("etude");
+  });
+});

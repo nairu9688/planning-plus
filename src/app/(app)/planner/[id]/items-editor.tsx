@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { Clock, GripVertical, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { setWorkRangeAction } from "@/app/actions/focus";
+import { setWorkBlocksAction } from "@/app/actions/focus";
 import { dateKey, timeKey } from "@/lib/domain/time";
 import { addSessionItem, deleteSessionItem, reorderSessionItems, updateSessionItem } from "@/app/actions/sessions";
 import { createHomework } from "@/app/actions/homework";
@@ -43,7 +43,7 @@ export function ItemsEditor({
   /** Bilan fait : on corrige le temps réellement fait. */
   reviewed?: boolean;
   /** Horaires réels (chronos) par élément. */
-  ranges?: Record<string, { start: string; end: string }>;
+  ranges?: Record<string, { start: string; end: string }[]>;
   sessionDate?: string;
   sessionStart?: string;
 }) {
@@ -107,7 +107,7 @@ export function ItemsEditor({
                   }}
                   canDrag={visible.length > 1}
                   reviewed={reviewed}
-                  range={ranges[i.id] ?? null}
+                  range={ranges[i.id] ?? []}
                   sessionDate={sessionDate}
                   sessionStart={sessionStart}
                   onMoved={(text, href) => setNotice({ text, href })}
@@ -150,7 +150,7 @@ function ItemRow({
   onGrab: (e: React.PointerEvent) => void;
   canDrag: boolean;
   reviewed: boolean;
-  range: { start: string; end: string } | null;
+  range: { start: string; end: string }[];
   sessionDate?: string;
   sessionStart?: string;
   onMoved: (text: string, href: string) => void;
@@ -235,7 +235,11 @@ function ItemRow({
           aria-expanded={editRange}
         >
           <Clock className="size-4" />
-          {range ? `${timeKey(range.start).replace(":", "h")}–${timeKey(range.end).replace(":", "h")}` : "horaires"}
+          {range.length === 1
+            ? `${timeKey(range[0].start).replace(":", "h")}–${timeKey(range[0].end).replace(":", "h")}`
+            : range.length > 1
+              ? `${range.length} créneaux`
+              : "horaires"}
         </button>
       )}
       <button className="btn btn-ghost h-8 w-8 p-0" onClick={() => start(() => deleteSessionItem(item.id))} aria-label="Retirer">
@@ -244,9 +248,12 @@ function ItemRow({
       {editRange && (
         <RangeEditor
           itemId={item.id}
-          date={range ? dateKey(range.start) : (sessionDate ?? dateKey(new Date()))}
-          start={range ? timeKey(range.start) : sessionStart ? timeKey(sessionStart) : "20:00"}
-          end={range ? timeKey(range.end) : addMin(sessionStart ? timeKey(sessionStart) : "20:00", item.actual_minutes ?? 30)}
+          date={range.length ? dateKey(range[0].start) : (sessionDate ?? dateKey(new Date()))}
+          blocks={
+            range.length
+              ? range.map((r) => ({ start: timeKey(r.start), end: timeKey(r.end) }))
+              : [{ start: sessionStart ? timeKey(sessionStart) : "20:00", end: addMin(sessionStart ? timeKey(sessionStart) : "20:00", item.actual_minutes ?? 30) }]
+          }
           onClose={() => setEditRange(false)}
           onMoved={onMoved}
         />
@@ -421,67 +428,86 @@ function addMin(t: string, m: number) {
   return `${String(Math.floor(tot / 60)).padStart(2, "0")}:${String(tot % 60).padStart(2, "0")}`;
 }
 
-/** « J'ai travaillé de … à … » : temps fait recalculé, élément rangé dans la bonne session. */
+const toMin = (t: string) => {
+  const [h, m] = t.split(":").map(Number);
+  return h * 60 + m;
+};
+const blockMin = (b: { start: string; end: string }) => {
+  const x = toMin(b.end) - toMin(b.start);
+  return x <= 0 ? x + 24 * 60 : x;
+};
+
+/**
+ * « J'ai travaillé de … à … », en un ou plusieurs créneaux (un par chrono) : temps fait recalculé
+ * (somme des créneaux), élément rangé dans la bonne session.
+ */
 function RangeEditor({
   itemId,
   date,
-  start: s0,
-  end: e0,
+  blocks: initial,
   onClose,
   onMoved,
 }: {
   itemId: string;
   date: string;
-  start: string;
-  end: string;
+  blocks: { start: string; end: string }[];
   onClose: () => void;
   onMoved: (text: string, href: string) => void;
 }) {
   const router = useRouter();
   const [d, setD] = useState(date);
-  const [a, setA] = useState(s0);
-  const [b, setB] = useState(e0);
+  const [blocks, setBlocks] = useState(initial);
   const [err, setErr] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  const mins = (() => {
-    const [h1, m1] = a.split(":").map(Number);
-    const [h2, m2] = b.split(":").map(Number);
-    let x = h2 * 60 + m2 - (h1 * 60 + m1);
-    if (x <= 0) x += 24 * 60;
-    return x;
-  })();
+  const total = blocks.reduce((a, b) => a + blockMin(b), 0);
+  const setBlock = (i: number, patch: Partial<{ start: string; end: string }>) => setBlocks((bs) => bs.map((b, j) => (j === i ? { ...b, ...patch } : b)));
   return (
     <form
       className="basis-full rounded-xl bg-surface-2 p-3 space-y-2"
       onSubmit={(e) => {
         e.preventDefault();
         start(async () => {
-          const r = await setWorkRangeAction(itemId, d, a, b);
+          const r = await setWorkBlocksAction(itemId, d, blocks);
           if (!r.ok) return setErr(r.error);
           setErr(null);
-          if (r.moved) onMoved(`${mins} min déplacées dans la ${r.where}`, `/planner/${r.sessionId}`);
+          if (r.moved) onMoved(`${total} min déplacées dans la ${r.where}`, `/planner/${r.sessionId}`);
           onClose();
           router.refresh();
         });
       }}
     >
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="space-y-1">
-          <span className="label">Jour</span>
-          <input type="date" className="input h-9" value={d} onChange={(e) => setD(e.target.value)} />
-        </label>
-        <label className="space-y-1">
-          <span className="label">De</span>
-          <input type="time" className="input h-9 w-28" value={a} onChange={(e) => setA(e.target.value)} />
-        </label>
-        <label className="space-y-1">
-          <span className="label">À</span>
-          <input type="time" className="input h-9 w-28" value={b} onChange={(e) => setB(e.target.value)} />
-        </label>
-        <span className="text-sm text-muted pb-2">= {mins} min</span>
+      <label className="flex items-center gap-2">
+        <span className="label mb-0">Jour</span>
+        <input type="date" className="input h-9 w-auto" value={d} onChange={(e) => setD(e.target.value)} />
+      </label>
+      <ul className="space-y-1.5">
+        {blocks.map((b, i) => (
+          <li key={i} className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted w-16">{blocks.length > 1 ? `Créneau ${i + 1}` : "Créneau"}</span>
+            <input type="time" className="input h-9 w-28" value={b.start} onChange={(e) => setBlock(i, { start: e.target.value })} aria-label="De" />
+            <span className="text-muted">→</span>
+            <input type="time" className="input h-9 w-28" value={b.end} onChange={(e) => setBlock(i, { end: e.target.value })} aria-label="À" />
+            <span className="text-xs text-muted">{blockMin(b)} min</span>
+            {blocks.length > 1 && (
+              <button type="button" className="btn btn-ghost h-8 w-8 p-0" onClick={() => setBlocks((bs) => bs.filter((_, j) => j !== i))} aria-label="Supprimer ce créneau">
+                <Trash2 className="size-4" />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="btn btn-ghost h-8 text-xs"
+          onClick={() => setBlocks((bs) => [...bs, { start: bs.at(-1)?.end ?? "20:00", end: addMin(bs.at(-1)?.end ?? "20:00", 30) }])}
+        >
+          <Plus className="size-3.5" /> Ajouter un créneau
+        </button>
+        <span className="flex-1 text-sm text-muted text-right">Total : {total} min</span>
         <button className="btn btn-primary h-9" disabled={pending} aria-busy={pending}>Enregistrer</button>
       </div>
-      <p className="text-[11px] text-muted">Si ce créneau est surtout en dehors de cette session, l&apos;élément passe dans une session libre à ces horaires (et inversement).</p>
+      <p className="text-[11px] text-muted">Si l&apos;essentiel de ce temps est en dehors de cette session, l&apos;élément passe dans une session libre (et inversement).</p>
       {err && <p className="text-sm text-danger">{err}</p>}
     </form>
   );

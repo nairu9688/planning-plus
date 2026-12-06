@@ -5,7 +5,7 @@ import { loadUpcomingExams } from "@/lib/data/exams";
 import { ensureReview } from "@/lib/data/review";
 import { resolveTarget } from "@/lib/domain/targets";
 import { dateKey } from "@/lib/domain/time";
-import { capFocusMinutes, hostForRange, pickHostSession } from "@/lib/domain/focus-host";
+import { capFocusMinutes, hostForRanges, pickHostSession } from "@/lib/domain/focus-host";
 import { sendOnce } from "@/lib/push";
 import type { SubjectKey } from "@/lib/domain/subjects";
 
@@ -347,13 +347,18 @@ async function refitFreeSession(db: SupabaseClient, ctx: UserContext, sessionId:
 }
 
 /**
- * « J'ai travaillé de 18h23 à 19h03 » : fixe les horaires réels d'un élément (un seul bloc),
- * son temps fait, et le range dans la bonne session : la session de travail qui contient
- * l'essentiel du créneau, sinon une session « Focus libre » à ces horaires (bilan automatique).
+ * « J'ai travaillé de 10h26 à 12h10 puis de 17h21 à 18h48 » : remplace les chronos d'un élément
+ * par ces créneaux, recalcule son temps fait et le range dans la bonne session : la session de
+ * travail qui contient l'essentiel du temps, sinon une session « Focus libre » (bilan automatique).
  */
-export async function setWorkRange(db: SupabaseClient, ctx: UserContext, itemId: string, start: Date, end: Date) {
-  const minutes = Math.round((end.getTime() - start.getTime()) / 60_000);
-  if (!(minutes >= 1 && minutes <= 600)) throw new Error("Créneau entre 1 min et 10 h");
+export async function setWorkBlocks(db: SupabaseClient, ctx: UserContext, itemId: string, blocks: { start: Date; end: Date }[]) {
+  if (!blocks.length) throw new Error("Au moins un créneau");
+  const sorted = [...blocks].sort((x, y) => x.start.getTime() - y.start.getTime());
+  for (const b of sorted) if (!(b.end.getTime() - b.start.getTime() >= 60_000)) throw new Error("Chaque créneau doit durer au moins 1 min");
+  for (let i = 1; i < sorted.length; i++) if (sorted[i].start < sorted[i - 1].end) throw new Error("Les créneaux se chevauchent");
+  const minutes = sorted.reduce((a, b) => a + Math.round((b.end.getTime() - b.start.getTime()) / 60_000), 0);
+  if (minutes > 900) throw new Error("Plus de 15 h au total : vérifie les horaires");
+
   const { data: item } = await db
     .from("session_items")
     .select("id, session_id, session:study_sessions!inner(id, notes)")
@@ -365,24 +370,24 @@ export async function setWorkRange(db: SupabaseClient, ctx: UserContext, itemId:
   const { data: open } = await db.from("focus_logs").select("id").eq("session_item_id", itemId).is("ended_at", null).limit(1);
   if (open?.length) throw new Error("Arrête d'abord le chrono en cours");
 
-  // Un seul bloc : les anciens chronos de l'élément sont remplacés.
   await db.from("focus_logs").delete().eq("session_item_id", itemId);
-  await db.from("focus_logs").insert({ user_id: ctx.userId, session_item_id: itemId, started_at: start.toISOString(), ended_at: end.toISOString() });
+  await db.from("focus_logs").insert(sorted.map((b) => ({ user_id: ctx.userId, session_item_id: itemId, started_at: b.start.toISOString(), ended_at: b.end.toISOString() })));
   await db.from("session_items").update({ actual_minutes: minutes, done: true }).eq("id", itemId);
 
-  // Session d'accueil : session de travail qui couvre l'essentiel du créneau, sinon Focus libre.
+  const first = sorted[0].start;
+  const last = sorted[sorted.length - 1].end;
   const { data: around } = await db
     .from("study_sessions")
     .select("id, kind, status, start_at, end_at, notes")
     .eq("user_id", ctx.userId)
-    .lt("start_at", end.toISOString())
-    .gt("end_at", start.toISOString());
+    .lt("start_at", last.toISOString())
+    .gt("end_at", first.toISOString());
   const candidates = (around ?? []).map((x) => ({ id: x.id, kind: x.kind, status: x.status, start: x.start_at, end: x.end_at, free: x.notes === FREE_FOCUS_NOTE }));
   const target: string =
-    hostForRange(candidates, start, end) ??
+    hostForRanges(candidates, sorted) ??
     (current.notes === FREE_FOCUS_NOTE ? current.id : null) ??
     candidates.find((c) => c.free && c.status !== "ignoree")?.id ??
-    (await createFreeSession(db, ctx, start, end));
+    (await createFreeSession(db, ctx, first, last));
   if (target !== current.id) {
     await db.from("session_items").update({ session_id: target }).eq("id", itemId);
     if (current.notes === FREE_FOCUS_NOTE) await refitFreeSession(db, ctx, current.id);
@@ -390,6 +395,11 @@ export async function setWorkRange(db: SupabaseClient, ctx: UserContext, itemId:
   const { data: t } = await db.from("study_sessions").select("notes").eq("id", target).single();
   if (t?.notes === FREE_FOCUS_NOTE) await refitFreeSession(db, ctx, target);
   return { sessionId: target, moved: target !== current.id, minutes };
+}
+
+/** Un seul créneau. */
+export async function setWorkRange(db: SupabaseClient, ctx: UserContext, itemId: string, start: Date, end: Date) {
+  return setWorkBlocks(db, ctx, itemId, [{ start, end }]);
 }
 
 /** Objectif depuis l'API / MCP / widgets : « ds », « kholle », « aucun », « devoir:<id> », sinon auto. */

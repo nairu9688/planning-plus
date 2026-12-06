@@ -52,18 +52,21 @@ export function capFocusMinutes(start: Date, stop: Date, sessionEnd: Date | null
 }
 
 /**
- * Créneau de travail saisi à la main (« de 18h23 à 19h03 ») : la session de travail qui en contient
- * plus de la moitié, sinon null (le travail va dans une session « Focus libre » à ces horaires).
+ * Créneaux de travail saisis à la main (« de 10h26 à 12h10 » puis « de 17h21 à 18h48 ») : la session
+ * de travail qui contient plus de la moitié du temps total, sinon null (session « Focus libre »).
  */
-export function hostForRange(sessions: HostCandidate[], start: Date, end: Date): string | null {
-  const a = start.getTime();
-  const b = end.getTime();
-  const len = Math.max(1, b - a);
+export function hostForRanges(sessions: HostCandidate[], ranges: { start: Date; end: Date }[]): string | null {
+  const total = Math.max(1, ranges.reduce((a, r) => a + Math.max(0, r.end.getTime() - r.start.getTime()), 0));
   let best: { id: string; overlap: number } | null = null;
   for (const s of sessions) {
     if (s.free || s.kind === "sport" || s.kind === "suggestion" || (s.status !== "prevue" && s.status !== "bilan_fait")) continue;
-    const overlap = Math.min(b, Date.parse(s.end)) - Math.max(a, Date.parse(s.start));
-    if (overlap > len / 2 && (!best || overlap > best.overlap)) best = { id: s.id, overlap };
+    const overlap = ranges.reduce((a, r) => a + Math.max(0, Math.min(r.end.getTime(), Date.parse(s.end)) - Math.max(r.start.getTime(), Date.parse(s.start))), 0);
+    if (overlap > total / 2 && (!best || overlap > best.overlap)) best = { id: s.id, overlap };
   }
   return best?.id ?? null;
+}
+
+/** Un seul créneau. */
+export function hostForRange(sessions: HostCandidate[], start: Date, end: Date): string | null {
+  return hostForRanges(sessions, [{ start, end }]);
 }
