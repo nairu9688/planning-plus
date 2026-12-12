@@ -39,6 +39,19 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   ]);
   const list = (sessions ?? []) as (StudySession & { items: SessionItem[] })[];
 
+  // Temps réellement fait par élément : durée du bilan / Focus libre, sinon chronos (en cours compris).
+  const itemIds = list.flatMap((s) => s.items.map((i) => i.id));
+  const { data: logs } = itemIds.length
+    ? await supabase.from("focus_logs").select("session_item_id, started_at, ended_at").in("session_item_id", itemIds)
+    : { data: [] };
+  const nowMs = Date.now();
+  const logged = new Map<string, number>();
+  for (const l of logs ?? []) {
+    const m = ((l.ended_at ? Date.parse(l.ended_at) : nowMs) - Date.parse(l.started_at)) / 60_000;
+    logged.set(l.session_item_id, (logged.get(l.session_item_id) ?? 0) + Math.max(0, m));
+  }
+  const realOf = (i: SessionItem) => Math.round(i.actual_minutes ?? logged.get(i.id) ?? 0);
+
   return (
     <div>
       <PageHeader
@@ -60,13 +73,21 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
         {days.map((d) => {
           const daySessions = list.filter((s) => s.date === d);
           const dayEvents = ((events ?? []) as CalendarEvent[]).filter((e) => dateKey(e.start_at) === d);
+          const dayReal = daySessions.reduce((a, s) => a + s.items.filter((i) => !i.removed_in_review).reduce((b, i) => b + realOf(i), 0), 0);
           return (
             <section key={d} className={cn("card card-pad", d === today && "ring-1 ring-primary/40", d < today && "opacity-80")}>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="flex flex-wrap items-center gap-2">
                 <h2 className="section-title">
                   {formatDayLong(keyToDate(d))} <span className="text-muted font-normal">· {relativeDay(d, today)}</span>
                   {isHoliday(d, ctx.holidays) && <span className="chip ml-2">vacances</span>}
                 </h2>
+                {dayReal > 0 && (
+                  <span className="rounded-full bg-success/15 text-success px-2.5 py-0.5 text-sm font-semibold tabular-nums" title="Travail fait dans la journée">
+                    {formatMinutes(dayReal)}
+                  </span>
+                )}
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {dayEvents.map((e) => (
                     <span key={e.id} className="chip font-semibold">
@@ -82,27 +103,38 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
               {daySessions.length ? (
                 <ul className="space-y-2">
                   {daySessions.map((s) => {
-                    const slot = (new Date(s.end_at).getTime() - new Date(s.start_at).getTime()) / 60_000;
                     const items = s.items.filter((i) => !i.removed_in_review);
                     const planned = items.reduce((a, i) => a + i.planned_minutes, 0);
+                    const real = items.reduce((a, i) => a + realOf(i), 0);
+                    const past = s.status === "bilan_fait" || Date.parse(s.end_at) < nowMs;
                     const suggestion = s.status === "suggeree";
                     return (
                       <li key={s.id} className={cn("rounded-xl p-3 border", suggestion ? "border-dashed border-primary/50" : "border-border hatch")}>
                         <div className="flex flex-wrap items-center gap-2">
                           <Link href={`/planner/${s.id}`} className="flex-1 min-w-0">
-                            <p className="text-sm font-medium">
-                              {KIND_LABEL[s.kind]} · {formatTime(s.start_at)} – {formatTime(s.end_at)}
-                              {s.status === "bilan_fait" && <span className="chip ml-2 bg-success/15 text-success">bilan fait</span>}
-                              {suggestion && <span className="chip ml-2">suggérée</span>}
-                            </p>
+                            <div className="flex items-baseline gap-2 flex-wrap">
+                              {!suggestion && (real > 0 || past) && (
+                                <span className={cn("text-lg font-semibold tabular-nums", real > 0 ? "text-success" : "text-muted")}>{formatMinutes(real)}</span>
+                              )}
+                              <span className="text-sm font-medium">
+                                {KIND_LABEL[s.kind]} · {formatTime(s.start_at)} – {formatTime(s.end_at)}
+                              </span>
+                              {s.status === "bilan_fait" && <span className="text-[11px] text-success">✓ bilan</span>}
+                              {suggestion && <span className="chip">suggérée</span>}
+                              {planned > 0 && <span className="text-[11px] text-muted">prévu {formatMinutes(planned)}</span>}
+                            </div>
                             {items.length > 0 && (
                               <div className="flex flex-wrap gap-1 mt-1.5">
-                                {items.map((i) => (
-                                  <span key={i.id} className={cn("chip bg-surface", i.done && "line-through opacity-60")}>
-                                    <SubjectDot color={ctx.subjectById.get(i.subject_id ?? "")?.color} />
-                                    {i.description ?? ctx.subjectById.get(i.subject_id ?? "")?.name ?? "Élément"}
-                                  </span>
-                                ))}
+                                {items.map((i) => {
+                                  const r = realOf(i);
+                                  return (
+                                    <span key={i.id} className="chip bg-surface">
+                                      <SubjectDot color={ctx.subjectById.get(i.subject_id ?? "")?.color} />
+                                      {i.description ?? ctx.subjectById.get(i.subject_id ?? "")?.name ?? "Élément"}
+                                      {r > 0 && <span className="text-muted tabular-nums">· {formatMinutes(r)}</span>}
+                                    </span>
+                                  );
+                                })}
                               </div>
                             )}
                           </Link>
@@ -115,14 +147,6 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
                             </div>
                           )}
                         </div>
-                        {!suggestion && (
-                          <div className="mt-2 flex items-center gap-2 text-[11px] text-muted">
-                            <div className="h-1.5 flex-1 rounded-full bg-surface-2 overflow-hidden">
-                              <div className={cn("h-full rounded-full", planned > slot ? "bg-warning" : "bg-primary")} style={{ width: `${Math.min(100, (planned / slot) * 100)}%` }} />
-                            </div>
-                            {formatMinutes(planned)} / {formatMinutes(slot)}
-                          </div>
-                        )}
                       </li>
                     );
                   })}

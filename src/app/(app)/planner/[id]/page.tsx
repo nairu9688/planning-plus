@@ -66,13 +66,15 @@ export default async function SessionPage({ params }: { params: Promise<{ id: st
     (ranges[l.session_item_id] ??= []).push({ start: l.started_at, end: l.ended_at! });
   }
 
-  const slot = (new Date(session.end_at).getTime() - start.getTime()) / 60_000;
   const items = session.items.filter((i) => !i.removed_in_review);
   const planned = items.reduce((a, i) => a + i.planned_minutes, 0);
-  const real = items.reduce((a, i) => a + (i.actual_minutes ?? 0), 0);
+  // Temps fait : durée du bilan / Focus libre, sinon somme des chronos terminés.
+  const real = items.reduce(
+    (a, i) => a + (i.actual_minutes ?? Math.round((ranges[i.id] ?? []).reduce((b, r) => b + (Date.parse(r.end) - Date.parse(r.start)) / 60_000, 0))),
+    0,
+  );
   // Session passée / Focus libre : on montre le temps réellement fait, pas le prévu.
   const showReal = real > 0 || session.status === "bilan_fait";
-  const barValue = showReal ? real : planned;
   const isEvening = session.kind === "etude" || session.kind === "maison";
 
   return (
@@ -91,13 +93,10 @@ export default async function SessionPage({ params }: { params: Promise<{ id: st
           </div>
           {isEvening && session.status !== "suggeree" && <ModeToggle sessionId={session.id} mode={session.kind as "etude" | "maison"} />}
         </div>
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <div className="h-2 flex-1 rounded-full bg-surface-2 overflow-hidden">
-            <div className={cn("h-full rounded-full", showReal ? "bg-success" : planned > slot ? "bg-warning" : "bg-primary")} style={{ width: `${Math.min(100, (barValue / slot) * 100)}%` }} />
-          </div>
-          <span className={cn(!showReal && planned > slot && "text-warning font-medium")}>
-            {showReal ? `${formatMinutes(real)} faites${planned ? ` · ${formatMinutes(planned)} prévues` : ""}` : `${formatMinutes(planned)} prévues`} / {formatMinutes(slot)}
-          </span>
+        <div className="flex items-baseline gap-2 flex-wrap">
+          <span className={cn("text-2xl font-semibold tabular-nums", real > 0 ? "text-success" : "text-muted")}>{formatMinutes(real)}</span>
+          <span className="text-sm text-muted">de travail{showReal ? "" : " pour l'instant"}</span>
+          {planned > 0 && <span className="text-[11px] text-muted">· prévu {formatMinutes(planned)}</span>}
         </div>
         <div className="flex flex-wrap gap-2">
           {session.status === "suggeree" ? (
